@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tide">
+<meta name="theme-color" content="#0d1b26">
+<title>Tide Clock</title>
+<style>
+:root{--bg:#0d1b26;--ink:#f3efe6;--dim:rgba(243,239,230,.62);--line:rgba(243,239,230,.12);--rise:#4fc3d0;--fall:#ff7a45}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--bg)}
+body{color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:center;
+  max-width:393px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 20px) 24px calc(env(safe-area-inset-bottom) + 24px);font-variant-numeric:tabular-nums}
+.pick{position:relative;display:inline-block;min-width:200px}
+h1{font-size:20px;font-weight:600}
+h1::after{content:" ▾";font-size:12px;color:var(--dim)}
+.town{font-size:13px;color:var(--dim);margin-top:3px}
+select{position:absolute;inset:0;width:100%;opacity:0;font-size:16px}
+.pick:focus-within{outline:2px solid var(--dim);outline-offset:4px;border-radius:6px}
+svg{width:100%;max-width:340px;display:block;margin:24px auto 16px}
+svg text{fill:var(--ink);text-anchor:middle;dominant-baseline:central;font-size:14px;font-weight:500}
+svg text.turn{font-size:12px;font-weight:600;letter-spacing:2px}
+svg text.num{opacity:.7}
+#dir{font-size:17px;font-weight:600;min-height:21px}
+#next{font-size:34px;font-weight:600;margin:4px 0;font-family:ui-rounded,-apple-system,sans-serif}
+#sub{font-size:17px;color:var(--dim)}
+ul{list-style:none;margin-top:36px;border-bottom:0}
+li{display:grid;grid-template-columns:1.4fr 1fr .8fr;border-top:1px solid var(--line);padding:13px 0;font-size:15px;color:var(--dim)}
+li span:first-child{text-align:left}
+li span:nth-child(2){color:var(--ink);font-weight:600}
+li span:last-child{text-align:right}
+footer{font-size:11px;color:var(--dim);margin-top:20px}
+</style>
+</head>
+<body>
+<header>
+  <div class="pick">
+    <h1 id="beach">Tide Clock</h1>
+    <select id="select" aria-label="Choose a beach"></select>
+  </div>
+  <p class="town" id="town"></p>
+</header>
+<svg id="dial" viewBox="-12 -12 324 324" role="img" aria-label="Tide dial"></svg>
+<p id="dir" aria-live="polite"></p>
+<p id="next">Loading…</p>
+<p id="sub"></p>
+<ul id="list"></ul>
+<footer id="foot"></footer>
+
+<script>
+// Each beach borrows the predictions of a nearby NOAA station.
+const BEACHES = [
+  {id:'skaket', name:'Skaket Beach', town:'Orleans · bay side', station:'8446613', via:'Wellfleet', lat:41.79, lon:-70.01},
+  {id:'nauset', name:'Nauset Beach', town:'Orleans · ocean side', station:'8446613', via:'Wellfleet', lat:41.79, lon:-69.94},
+  {id:'chatham', name:'Chatham', town:'Stage Harbor · sound side', station:'8447505', via:'Chatham, Stage Harbor', lat:41.66, lon:-69.97},
+  {id:'hyannisport', name:'Hyannis Port', town:'Barnstable · sound side', station:'8447605', via:'Hyannis Port', lat:41.63, lon:-70.30}
+];
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const TZ = 'America/New_York';
+const clock = t => new Intl.DateTimeFormat('en-US',{timeZone:TZ,hour:'numeric',minute:'2-digit'}).format(t);
+const dayKey = t => new Intl.DateTimeFormat('en-CA',{timeZone:TZ}).format(t);
+function dayLabel(t, now){
+  if (dayKey(t) === dayKey(now)) return 'Today';
+  if (dayKey(t) === dayKey(now + 864e5)) return 'Tomorrow';
+  if (dayKey(t) === dayKey(now - 864e5)) return 'Yesterday';
+  return new Intl.DateTimeFormat('en-US',{timeZone:TZ,weekday:'short'}).format(t);
+}
+
+let beach = BEACHES.find(b => b.id === store.get('beach'));
+const firstVisit = !beach;
+beach = beach || BEACHES[0];
+let data = null;      // {at, events:[{t,type,ft}]}
+let failed = false;
+
+async function load(){
+  const b = beach, key = 'tides-' + b.station;
+  if (b !== beach) return;
+  data = store.get(key); failed = false; render();
+  const begin = new Date(Date.now() - 864e5).toISOString().slice(0,10).replace(/-/g,'');
+  const url = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&datum=MLLW&time_zone=gmt&units=english&interval=hilo&format=json&application=terntide_poc'
+    + `&station=${b.station}&begin_date=${begin}&range=120`;
+  try {
+    const json = await (await fetch(url)).json();
+    if (!json.predictions) throw new Error('no predictions');
+    const fresh = {at: Date.now(), events: json.predictions.map(p => ({t: Date.parse(p.t.replace(' ','T') + 'Z'), type: p.type, ft: +p.v}))};
+    store.set(key, fresh);
+    if (b !== beach) return;
+    data = fresh;
+  } catch { if (b !== beach) return; failed = true; }
+  render();
+}
+
+// Angles run clockwise from 12 o'clock: HIGH at 0°, LOW at 180°.
+const pt = (deg, r) => { const a = deg * Math.PI / 180; return [150 + r*Math.sin(a), 150 - r*Math.cos(a)].map(n => n.toFixed(2)); };
+const line = (deg, r1, r2, color, w, op=1) => { const [a,b] = pt(deg,r1), [c,d] = pt(deg,r2);
+  return `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="${color}" stroke-width="${w}" stroke-linecap="round" opacity="${op}"/>`; };
+const text = (deg, r, s, cls) => { const [x,y] = pt(deg,r); return `<text x="${x}" y="${y}" class="${cls}">${s}</text>`; };
+
+function dial(next, now){
+  const ink = '#f3efe6';
+  let s = `<circle cx="150" cy="150" r="150" fill="none" stroke="${ink}" stroke-opacity=".2" stroke-width="1.2"/>`;
+  for (let i = 1; i <= 5; i++){
+    for (const [deg, label] of [[i*30, 6-i], [180 + i*30, 6-i]])
+      s += line(deg,142,150,ink,1.4,.5) + text(deg,125,label,'num');
+  }
+  s += line(0,138,158,ink,3) + line(180,138,158,ink,3) + text(0,121,'HIGH','turn') + text(180,121,'LOW','turn');
+  if (next){
+    const rising = next.type === 'H';
+    const color = rising ? '#4fc3d0' : '#ff7a45';
+    const from = rising ? 180 : 0;
+    const left = Math.min(6, (next.t - now) / 36e5);   // hours to go, pinned at the turn mark if over 6
+    const to = (rising ? 360 : 180) - left*30;
+    if (to - from > .5){
+      const [a,b] = pt(from,150), [c,d] = pt(to,150);
+      s += `<path d="M${a} ${b}A150 150 0 0 1 ${c} ${d}" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round"/>`;
+    }
+    s += line(to,0,104,color,3) + `<circle cx="150" cy="150" r="7" fill="${color}"/><circle cx="150" cy="150" r="3" fill="#0d1b26"/>`;
+  }
+  $('dial').innerHTML = s;
+}
+
+function render(){
+  const now = Date.now();
+  $('beach').textContent = beach.name;
+  $('town').textContent = beach.town;
+  $('select').value = beach.id;
+  const ev = data ? data.events : [];
+  const i = ev.findIndex(e => e.t > now);
+  const next = i > 0 ? ev[i] : null;     // needs the turn before it, too
+  dial(next, now);
+  if (!next){
+    $('dir').textContent = '';
+    $('next').textContent = failed ? 'No tide data' : 'Loading…';
+    $('sub').textContent = failed ? 'Saved times have run out. Connect and reopen.' : '';
+    $('list').innerHTML = ''; $('foot').textContent = '';
+    return;
+  }
+  const rising = next.type === 'H';
+  const mins = Math.max(1, Math.ceil((next.t - now) / 6e4));
+  const left = mins >= 60 ? `${Math.floor(mins/60)}h ${String(mins%60).padStart(2,'0')}m` : `${mins}m`;
+  $('dir').textContent = rising ? 'Rising' : 'Falling';
+  $('dir').style.color = rising ? 'var(--rise)' : 'var(--fall)';
+  $('next').textContent = `${rising ? 'High' : 'Low'} ${clock(next.t)}`;
+  const day = dayLabel(next.t, now);
+  $('sub').textContent = (day === 'Today' ? '' : day + ' · ') + `in ${left}`;
+  $('list').innerHTML = ev.slice(i-1, i+3).map(e =>
+    `<li><span>${dayLabel(e.t, now)} · ${e.type === 'H' ? 'High' : 'Low'}</span><span>${clock(e.t)}</span><span>${e.ft.toFixed(1)} ft</span></li>`).join('');
+  $('foot').textContent = `NOAA ${beach.station} ${beach.via}` + (failed ? ' · offline, using saved times' : '');
+}
+
+$('select').innerHTML = BEACHES.map(b => `<option value="${b.id}">${b.name}</option>`).join('');
+$('select').onchange = e => { beach = BEACHES.find(b => b.id === e.target.value); store.set('beach', beach.id); load(); };
+
+// First visit only: start on the nearest beach in the list. A manual pick always wins.
+if (firstVisit && navigator.geolocation){
+  navigator.geolocation.getCurrentPosition(p => {
+    if (store.get('beach')) return;
+    const dist = b => Math.hypot(b.lat - p.coords.latitude, (b.lon - p.coords.longitude) * .75);
+    beach = [...BEACHES].sort((a,b) => dist(a) - dist(b))[0];
+    store.set('beach', beach.id); load();
+  }, () => {}, {timeout: 8000});
+}
+
+load();
+setInterval(() => { render(); if (!data || Date.now() - data.at > 6*36e5) load(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
