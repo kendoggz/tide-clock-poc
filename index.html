@@ -53,7 +53,7 @@ footer{font-size:11px;color:var(--dim);margin-top:20px}
 <script>
 // Each beach borrows the predictions of a nearby NOAA station.
 const BEACHES = [
-  {id:'nauset', name:'Nauset Beach', town:'Orleans · ocean side', station:'8447435', via:'Chatham Harbor, Aunt Lydias Cove', lat:41.79, lon:-69.94},
+  {id:'nauset', name:'Nauset Beach', town:'Orleans · ocean side · approximate', station:'8443970', via:'Boston Harbor times', noHeights:true, lat:41.79, lon:-69.94},
   {id:'mayflower', name:'Mayflower Beach', town:'Dennis · bay side', station:'8447241', via:'Sesuit Harbor, East Dennis', lat:41.75, lon:-70.22},
   {id:'nantasket', name:'Nantasket Beach', town:'Hull', station:'8444601', via:'Nantasket Beach, Weir River', lat:42.28, lon:-70.86}
 ];
@@ -150,7 +150,7 @@ function render(){
   const day = dayLabel(next.t, now);
   $('sub').textContent = (day === 'Today' ? '' : day + ' · ') + `in ${left}`;
   $('list').innerHTML = ev.slice(i-1, i+3).map(e =>
-    `<li><span>${dayLabel(e.t, now)} · ${e.type === 'H' ? 'High' : 'Low'}</span><span>${clock(e.t)}</span><span>${e.ft.toFixed(1)} ft</span></li>`).join('');
+    `<li><span>${dayLabel(e.t, now)} · ${e.type === 'H' ? 'High' : 'Low'}</span><span>${clock(e.t)}</span><span>${beach.noHeights ? '' : e.ft.toFixed(1) + ' ft'}</span></li>`).join('');
   $('foot').textContent = `NOAA ${beach.station} ${beach.via}` + (failed ? ' · offline, using saved times' : '');
 }
 
